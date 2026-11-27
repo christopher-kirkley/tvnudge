@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TV Nudge</string>
+    <string name="sleep_label">TV Nudge sleep</string>
+    <string name="sleep_desc">Lets TV Nudge put the TV to sleep after a screen-time lock. It reads nothing from the screen.</string>
+    <string name="notif_channel">TV Nudge</string>
+    <string name="notif_text">Listening for screen-time messages</string>
+    <string name="default_lock_text">Screen time is over</string>
+</resources>

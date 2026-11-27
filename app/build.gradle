@@ -1,0 +1,40 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application'
+}
+
+// The port and the API token are compiled into the app from config.json, which is not in git.
+def cfgFile = rootProject.file('config.json')
+if (!cfgFile.exists()) {
+    throw new GradleException('config.json is missing: copy config.example.json to config.json and fill it in')
+}
+def cfg = new JsonSlurper().parse(cfgFile)
+def token = cfg.token as String
+if (!(token ==~ /[A-Za-z0-9]{16,}/)) {
+    throw new GradleException('config.json: "token" must be at least 16 letters or digits (try: openssl rand -hex 16)')
+}
+
+android {
+    namespace 'local.tvnudge'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'local.tvnudge'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+        buildConfigField 'int', 'PORT', "${cfg.port as int}"
+        buildConfigField 'String', 'TOKEN', "\"${token}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

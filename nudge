@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Talk to TV Nudge on the TV. Reads the TV address, port and token from config.json next to this script.
+#
+#   ./nudge status
+#   ./nudge notify "Dinner in 10 minutes" [seconds on screen]
+#   ./nudge countdown 15 ["text for the lock screen"]     minutes until the TV locks
+#   ./nudge cancel                                        stop a running countdown
+#   ./nudge lock ["text for the lock screen"]
+#   ./nudge unlock
+#   ./nudge sleep                                         put the TV to sleep now
+set -euo pipefail
+CONFIG="$(dirname "$0")/config.json"
+[ -f "$CONFIG" ] || { echo "config.json is missing: copy config.example.json and fill it in." >&2; exit 1; }
+BASE="http://$(jq -er .tv_ip "$CONFIG"):$(jq -er .port "$CONFIG")"
+TOKEN=$(jq -er .token "$CONFIG")
+
+call() { # path [name=value ...]
+  local path=$1; shift
+  local args=()
+  for kv in "$@"; do args+=(--data-urlencode "$kv"); done
+  curl -sS --max-time 10 -H "X-Token: $TOKEN" -X POST "$BASE$path" ${args[@]+"${args[@]}"} | jq .
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+  status)    call /status ;;
+  notify)    [ $# -ge 1 ] || { echo "usage: nudge notify \"text\" [seconds]" >&2; exit 2; }
+             call /notify "text=$1" ${2:+"seconds=$2"} ;;
+  countdown) call /countdown "minutes=${1:-15}" ${2:+"text=$2"} ;;
+  cancel)    call /cancel ;;
+  lock)      call /lock ${1:+"text=$1"} ;;
+  unlock)    call /unlock ;;
+  sleep)     call /sleep ;;
+  *)         sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

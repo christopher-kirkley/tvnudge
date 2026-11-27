@@ -1,0 +1,6 @@
+{
+  "tv_ip": "192.168.1.50",
+  "adb_mdns_name": "adb-XXXXXXXXXX-XXXXXX",
+  "port": 8686,
+  "token": "replace-with-output-of-openssl-rand-hex-16"
+}

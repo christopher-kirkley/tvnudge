@@ -1,0 +1,8 @@
+# Personal settings: TV address, adb name, API token. Copy config.example.json to config.json.
+config.json
+
+local.properties
+.gradle/
+build/
+*.apk
+.DS_Store
