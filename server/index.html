@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV Nudge</title>
+<style>
+  :root {
+    --bg: #f4f2ee; --card: #ffffff; --text: #1d1c1a; --muted: #6b675f; --line: #e2ded6;
+    --accent: #2f5d50; --accent-text: #ffffff; --danger: #a8402f; --ok: #2f7d4f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --card: #1f1e1c; --text: #f1eee8; --muted: #a39e94; --line: #34322e;
+      --accent: #7fc0a8; --accent-text: #10201a; --danger: #e0806c; --ok: #7fd09c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px 16px 48px; background: var(--bg); color: var(--text);
+    font: 17px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 460px; margin: 0 auto; display: grid; gap: 14px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  h2 { font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+       color: var(--muted); margin: 0 0 10px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  #state { font-size: 26px; font-weight: 700; }
+  #detail { color: var(--muted); margin-top: 2px; }
+  .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .row.two { grid-template-columns: repeat(2, 1fr); }
+  button {
+    font: inherit; font-weight: 600; min-height: 52px; border-radius: 12px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 8px 10px;
+  }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; }
+  input {
+    font: inherit; width: 100%; min-height: 52px; border-radius: 12px; padding: 8px 14px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  form { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+  .gap { margin-top: 10px; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  li { display: grid; gap: 1px; }
+  li small, .muted { color: var(--muted); font-size: 14px; }
+  #toast { min-height: 22px; text-align: center; font-size: 15px; color: var(--muted); }
+  #toast.error { color: var(--danger); }
+  #toast.good { color: var(--ok); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TV Nudge</h1>
+
+  <section id="login" hidden>
+    <h2>PIN</h2>
+    <form id="pinForm">
+      <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Enter PIN" aria-label="PIN">
+      <button class="primary" type="submit">Open</button>
+    </form>
+  </section>
+
+  <div id="app" hidden style="display:grid;gap:14px">
+    <section>
+      <div id="state">…</div>
+      <div id="detail"></div>
+    </section>
+
+    <div id="toast" role="status"></div>
+
+    <section>
+      <h2>Warn, then lock</h2>
+      <div class="row">
+        <button data-action="countdown" data-minutes="5">5 min</button>
+        <button data-action="countdown" data-minutes="15" class="primary">15 min</button>
+        <button data-action="countdown" data-minutes="30">30 min</button>
+      </div>
+      <div class="row two gap">
+        <button data-action="cancel">Cancel countdown</button>
+        <button data-action="lock" class="danger">Lock now</button>
+      </div>
+      <div class="row two gap">
+        <button data-action="unlock">Unlock</button>
+        <button data-action="sleep">TV off</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Message on screen</h2>
+      <form id="messageForm">
+        <input id="message" maxlength="300" placeholder="Dinner in 10 minutes" aria-label="Message">
+        <button class="primary" type="submit">Send</button>
+      </form>
+    </section>
+
+    <section id="rulesCard" hidden>
+      <h2>Rules</h2>
+      <ul id="rules"></ul>
+    </section>
+
+    <section id="problemsCard" hidden>
+      <h2>Config problems</h2>
+      <ul id="problems"></ul>
+    </section>
+
+    <section id="eventsCard" hidden>
+      <h2>Recent</h2>
+      <ul id="events"></ul>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let pin = '';
+try { pin = localStorage.getItem('tvnudge-pin') || ''; } catch (e) {}
+let toastTimer;
+
+function toast(text, kind) {
+  $('toast').textContent = text;
+  $('toast').className = kind || '';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').textContent = ''; }, 5000);
+}
+
+function duration(seconds) {
+  const m = Math.floor(seconds / 60), h = Math.floor(m / 60);
+  if (h) return h + 'h ' + (m % 60) + 'm';
+  if (m) return m + 'm';
+  return seconds + 's';
+}
+
+function clock(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+async function api(path, body) {
+  const response = await fetch('/api/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-Pin': pin, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (response.status === 401) {
+    showLogin(pin ? 'Wrong PIN' : '');
+    throw new Error('PIN needed');
+  }
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+function showLogin(message) {
+  pin = '';
+  $('app').hidden = true;
+  $('login').hidden = false;
+  $('pin').value = '';
+  $('pin').placeholder = message || 'Enter PIN';
+  $('pin').focus();
+}
+
+function list(id, cardId, items, render) {
+  const ul = $(id);
+  ul.replaceChildren(...items.map(item => {
+    const li = document.createElement('li');
+    render(li, item);
+    return li;
+  }));
+  $(cardId).hidden = items.length === 0;
+}
+
+function line(li, main, sub) {
+  const a = document.createElement('span');
+  a.textContent = main;
+  li.append(a);
+  if (sub) {
+    const b = document.createElement('small');
+    b.textContent = sub;
+    li.append(b);
+  }
+}
+
+function render(data) {
+  $('login').hidden = true;
+  $('app').hidden = false;
+  const tv = data.tv;
+  if (!tv) {
+    $('state').textContent = 'TV not reachable';
+    $('detail').textContent = data.tv_error || '';
+  } else {
+    if (tv.locked) $('state').textContent = 'Locked for ' + duration(tv.locked_for_seconds);
+    else if (tv.countdown_seconds_left > 0) $('state').textContent = 'Locks in ' + clock(tv.countdown_seconds_left);
+    else $('state').textContent = tv.screen_on ? 'TV is on' : 'TV is off';
+    const parts = [];
+    if (tv.screen_on) parts.push('On for ' + duration(tv.screen_on_for_seconds));
+    parts.push(duration(tv.screen_on_today_seconds) + ' today');
+    $('detail').textContent = parts.join(' · ');
+  }
+  list('rules', 'rulesCard', data.rules, (li, r) => line(li, r.name, r.summary));
+  list('problems', 'problemsCard', data.config_errors, (li, e) => line(li, e));
+  list('events', 'eventsCard', data.events, (li, e) => line(li, e.text, e.time));
+}
+
+async function refresh() {
+  if (!pin || document.hidden) return;
+  try { render(await api('status')); } catch (e) { /* shown by showLogin or on the next action */ }
+}
+
+async function act(action, body, done) {
+  try {
+    await api(action, body || {});
+    toast(done, 'good');
+  } catch (e) {
+    if (e.message !== 'PIN needed') toast(e.message, 'error');
+  }
+  refresh();
+}
+
+const DONE = {
+  countdown: m => m + ' minute warning started',
+  cancel: () => 'Countdown cancelled',
+  lock: () => 'TV locked',
+  unlock: () => 'TV unlocked',
+  sleep: () => 'TV asked to turn off',
+};
+
+document.querySelectorAll('button[data-action]').forEach(button => {
+  button.addEventListener('click', async () => {
+    const action = button.dataset.action;
+    const body = button.dataset.minutes ? { minutes: Number(button.dataset.minutes) } : {};
+    button.disabled = true;
+    await act(action, body, DONE[action](button.dataset.minutes));
+    button.disabled = false;
+  });
+});
+
+$('messageForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const text = $('message').value.trim();
+  if (!text) return;
+  act('notify', { text, seconds: 15 }, 'Message sent');
+  $('message').value = '';
+});
+
+$('pinForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  pin = $('pin').value.trim();
+  if (!pin) return;
+  try {
+    render(await api('status'));
+    try { localStorage.setItem('tvnudge-pin', pin); } catch (e) {}
+  } catch (e) { /* showLogin already ran */ }
+});
+
+if (pin) refresh(); else showLogin();
+setInterval(refresh, 3000);
+document.addEventListener('visibilitychange', refresh);
+</script>
+</body>
+</html>

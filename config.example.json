@@ -2,5 +2,35 @@
   "tv_ip": "192.168.1.50",
   "adb_mdns_name": "adb-XXXXXXXXXX-XXXXXX",
   "port": 8686,
-  "token": "replace-with-output-of-openssl-rand-hex-16"
+  "token": "replace-with-output-of-openssl-rand-hex-16",
+  "web_pin": "123456",
+  "timezone": "America/New_York",
+  "rules": [
+    {
+      "name": "School night bedtime",
+      "days": [
+        "sun",
+        "mon",
+        "tue",
+        "wed",
+        "thu"
+      ],
+      "at": "20:15",
+      "do": "countdown",
+      "minutes": 15,
+      "text": "Bedtime. See you tomorrow."
+    },
+    {
+      "name": "Morning unlock",
+      "at": "07:00",
+      "do": "unlock"
+    },
+    {
+      "name": "Two hour reminder",
+      "after_screen_minutes": 120,
+      "do": "notify",
+      "text": "Two hours of screen time today",
+      "seconds": 20
+    }
+  ]
 }

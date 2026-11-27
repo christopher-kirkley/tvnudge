@@ -1,0 +1,18 @@
+# The NAS side of TV Nudge: control page and timed rules.
+#   docker compose up -d --build
+# Then open http://<nas address>:8687 on a phone.
+services:
+  tvnudge:
+    build: ./server
+    container_name: tvnudge
+    restart: unless-stopped
+    ports:
+      - "8687:8080"
+    volumes:
+      # Not in git: copy config.example.json to config.json on the NAS and fill it in.
+      - ./config.json:/config/config.json:ro
+      # Remembers which rules already ran today.
+      - tvnudge-data:/data
+
+volumes:
+  tvnudge-data:
