@@ -30,6 +30,8 @@ tv install -r app/build/outputs/apk/debug/app-debug.apk
 # Draw over other apps (Android TV has no settings screen for this).
 tv shell appops set $PKG SYSTEM_ALERT_WINDOW allow
 tv shell pm grant $PKG android.permission.POST_NOTIFICATIONS
+# Turn the screen on from standby (/wake).
+tv shell appops set $PKG TURN_SCREEN_ON allow
 # Keep the background service from being put to sleep.
 tv shell dumpsys deviceidle whitelist +$PKG >/dev/null
 

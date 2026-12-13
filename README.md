@@ -19,12 +19,14 @@ any Android TV 10 or newer.
 | Request | Effect |
 |---|---|
 | `/notify?text=...&seconds=10` | Banner at the top of the screen for the given time |
-| `/countdown?minutes=15&text=...` | Banner now, reminders at 30, 10, 5 and 1 minutes, a corner timer for the last minute, then a lock. `text` is the lock-screen message |
+| `/countdown?minutes=15&text=...` | Banner now, a reminder every 5 minutes from 30 minutes down, then every minute for the last 5, a corner timer for the last minute, then a lock. `text` is the lock-screen message |
 | `/cancel` | Stop a running countdown |
 | `/lock?text=...` | Lock now: full-screen black cover, sound muted, remote keys swallowed. After 60 seconds the TV is asked to sleep |
 | `/unlock` | Remove the lock and unmute |
 | `/sleep` | Ask the TV to sleep now |
-| `/status` | JSON: screen on or off, screen-on time for this session and for today, lock and countdown state |
+| `/wake` | Turn the screen on |
+| `/input?id=...` | Switch to one of the TV's inputs (an HDMI port, for example), turning the screen on first. The ids are listed under `inputs` in `/status` |
+| `/status` | JSON: screen on or off, screen-on time for this session and for today, lock and countdown state, the TV's inputs |
 
 Every request needs the token, as an `X-Token` header or a `token` parameter. GET and POST both work.
 Countdown and lock state are saved on the TV, so they survive a reboot, and the app starts itself on boot.
@@ -45,6 +47,9 @@ Needs `jq`, `adb`, JDK 17 and the Android SDK (platform 34, build-tools 34.0.0).
 ./nudge notify "Dinner in 10 minutes"
 ./nudge countdown 15 "Screen time is over"
 ./nudge unlock
+./nudge wake
+./nudge input            # list the inputs
+./nudge input <id>
 ./nudge status
 ```
 
@@ -58,8 +63,8 @@ curl -H "X-Token: $TOKEN" "http://$TV_IP:8686/countdown?minutes=15"
 
 A small Python service (standard library only) that talks to the TV app.
 
-- **Control page** at `http://<nas address>:8687`: warn-then-lock buttons, lock, unlock, TV off, send a message,
-  and the TV's screen-on time. It asks for the `web_pin` from `config.json` once per browser.
+- **Control page** at `http://<nas address>:8687`: warn-then-lock buttons, lock, unlock, TV on and off, change input, send a message,
+  and the TV's screen-on time. It has no login: anyone on the network who can open it can use it.
 - **Rules** in `config.json`, each run at most once a day:
 
   ```json
@@ -73,7 +78,7 @@ A small Python service (standard library only) that talks to the TV app.
 
   A rule has a unique `name`, exactly one trigger (`at`, a 24-hour time in the config's `timezone`, or
   `after_screen_minutes`, the TV's screen-on time today), optional `days`, and an action in `do`: `notify`,
-  `countdown`, `cancel`, `lock`, `unlock` or `sleep`. A timed rule that cannot reach the TV keeps trying for 10
+  `countdown`, `cancel`, `lock`, `unlock`, `sleep`, `wake` or `input` (with an `id`). A timed rule that cannot reach the TV keeps trying for 10
   minutes. The file is re-read when it changes; a rule with a mistake is skipped and listed on the control page.
 
 ### Run it on the NAS
@@ -88,7 +93,8 @@ docker compose up -d --build
 
 - The lock is a cover, not a real device lock. Force-stopping or uninstalling the app in Settings removes it
   (not reachable while locked, but possible beforehand).
-- The token and the control page PIN are sent in clear text over the local network.
+- The control page has no login, so anyone on the local network can lock, unlock or switch off the TV from it.
+- The token is sent in clear text over the local network.
 - Sleep uses an accessibility service, because Android TV has no device-admin support. The service handles no
   events and cannot read the screen.
 

@@ -55,15 +55,7 @@
 <main>
   <h1>TV Nudge</h1>
 
-  <section id="login" hidden>
-    <h2>PIN</h2>
-    <form id="pinForm">
-      <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Enter PIN" aria-label="PIN">
-      <button class="primary" type="submit">Open</button>
-    </form>
-  </section>
-
-  <div id="app" hidden style="display:grid;gap:14px">
+  <div id="app" style="display:grid;gap:14px">
     <section>
       <div id="state">…</div>
       <div id="detail"></div>
@@ -82,10 +74,21 @@
         <button data-action="cancel">Cancel countdown</button>
         <button data-action="lock" class="danger">Lock now</button>
       </div>
-      <div class="row two gap">
+      <div class="gap" style="display:grid">
         <button data-action="unlock">Unlock</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Power and input</h2>
+      <div class="row two">
+        <button data-action="wake">TV on</button>
         <button data-action="sleep">TV off</button>
       </div>
+      <div class="gap" style="display:grid">
+        <button id="inputToggle" aria-expanded="false" aria-controls="inputs">Change input</button>
+      </div>
+      <div id="inputs" class="row two gap" hidden></div>
     </section>
 
     <section>
@@ -115,8 +118,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let pin = '';
-try { pin = localStorage.getItem('tvnudge-pin') || ''; } catch (e) {}
+try { localStorage.removeItem('tvnudge-pin'); } catch (e) {}  // left over from when the page had a PIN
 let toastTimer;
 
 function toast(text, kind) {
@@ -140,25 +142,12 @@ function clock(seconds) {
 async function api(path, body) {
   const response = await fetch('/api/' + path, {
     method: body ? 'POST' : 'GET',
-    headers: { 'X-Pin': pin, 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (response.status === 401) {
-    showLogin(pin ? 'Wrong PIN' : '');
-    throw new Error('PIN needed');
-  }
   const data = await response.json();
   if (!data.ok) throw new Error(data.error || 'Request failed');
   return data;
-}
-
-function showLogin(message) {
-  pin = '';
-  $('app').hidden = true;
-  $('login').hidden = false;
-  $('pin').value = '';
-  $('pin').placeholder = message || 'Enter PIN';
-  $('pin').focus();
 }
 
 function list(id, cardId, items, render) {
@@ -183,8 +172,6 @@ function line(li, main, sub) {
 }
 
 function render(data) {
-  $('login').hidden = true;
-  $('app').hidden = false;
   const tv = data.tv;
   if (!tv) {
     $('state').textContent = 'TV not reachable';
@@ -198,14 +185,61 @@ function render(data) {
     parts.push(duration(tv.screen_on_today_seconds) + ' today');
     $('detail').textContent = parts.join(' · ');
   }
+  if (tv && Array.isArray(tv.inputs)) showInputs(tv.inputs);
   list('rules', 'rulesCard', data.rules, (li, r) => line(li, r.name, r.summary));
   list('problems', 'problemsCard', data.config_errors, (li, e) => line(li, e));
   list('events', 'eventsCard', data.events, (li, e) => line(li, e.text, e.time));
 }
 
+// The inputs come with the TV's status. They are kept, so the list still works while the TV is off.
+let inputs = [];
+try { inputs = JSON.parse(localStorage.getItem('tvnudge-inputs')) || []; } catch (e) {}
+let inputsShown = '';
+
+function showInputs(latest) {
+  if (latest) {
+    inputs = latest;
+    try { localStorage.setItem('tvnudge-inputs', JSON.stringify(inputs)); } catch (e) {}
+  }
+  const key = JSON.stringify(inputs);
+  if (key === inputsShown) return;
+  inputsShown = key;
+  if (!inputs.length) {
+    const none = document.createElement('span');
+    none.className = 'muted';
+    none.style.gridColumn = '1 / -1';
+    none.textContent = 'The TV has not listed its inputs yet. Turn it on, or update the TV app.';
+    $('inputs').replaceChildren(none);
+    return;
+  }
+  $('inputs').replaceChildren(...inputs.map(input => {
+    const button = document.createElement('button');
+    button.textContent = input.label;
+    if (!input.connected) button.style.color = 'var(--muted)';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      await act('input', { id: input.id }, 'Switched to ' + input.label);
+      button.disabled = false;
+    });
+    return button;
+  }));
+}
+
+$('inputToggle').addEventListener('click', () => {
+  const open = $('inputs').hidden;
+  showInputs();
+  $('inputs').hidden = !open;
+  $('inputToggle').setAttribute('aria-expanded', String(open));
+});
+
 async function refresh() {
-  if (!pin || document.hidden) return;
-  try { render(await api('status')); } catch (e) { /* shown by showLogin or on the next action */ }
+  if (document.hidden) return;
+  try {
+    render(await api('status'));
+  } catch (e) {
+    $('state').textContent = 'Server problem';
+    $('detail').textContent = e.message;
+  }
 }
 
 async function act(action, body, done) {
@@ -213,7 +247,7 @@ async function act(action, body, done) {
     await api(action, body || {});
     toast(done, 'good');
   } catch (e) {
-    if (e.message !== 'PIN needed') toast(e.message, 'error');
+    toast(e.message, 'error');
   }
   refresh();
 }
@@ -224,6 +258,7 @@ const DONE = {
   lock: () => 'TV locked',
   unlock: () => 'TV unlocked',
   sleep: () => 'TV asked to turn off',
+  wake: () => 'TV turned on',
 };
 
 document.querySelectorAll('button[data-action]').forEach(button => {
@@ -244,17 +279,7 @@ $('messageForm').addEventListener('submit', event => {
   $('message').value = '';
 });
 
-$('pinForm').addEventListener('submit', async event => {
-  event.preventDefault();
-  pin = $('pin').value.trim();
-  if (!pin) return;
-  try {
-    render(await api('status'));
-    try { localStorage.setItem('tvnudge-pin', pin); } catch (e) {}
-  } catch (e) { /* showLogin already ran */ }
-});
-
-if (pin) refresh(); else showLogin();
+refresh();
 setInterval(refresh, 3000);
 document.addEventListener('visibilitychange', refresh);
 </script>

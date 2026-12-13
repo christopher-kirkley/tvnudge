@@ -2,10 +2,9 @@
 """TV Nudge server: a phone-friendly control page and timed rules for the TV Nudge app.
 
 Standard library only. Reads the same config.json as the app build (TV address, port, token) plus
-"web_pin", "timezone" and "rules". The file is re-read whenever it changes, so rules can be edited
-without a restart.
+"timezone" and "rules". The file is re-read whenever it changes, so rules can be edited without a
+restart. The page has no login: anyone on the network who can reach it can use it.
 """
-import hmac
 import json
 import os
 import sys
@@ -34,7 +33,12 @@ ACTIONS = {
     "lock": ("text",),
     "unlock": (),
     "sleep": (),
+    "wake": (),
+    "input": ("id",),
 }
+# In standby the TV only answers now and then, so these keep trying for a while.
+PATIENT_ACTIONS = ("wake", "input")
+PATIENT_SECONDS = 25
 RULE_POLL_SECONDS = 30
 # A timed rule still fires this long after its time, so a TV that was briefly unreachable is not skipped.
 AT_WINDOW_SECONDS = 600
@@ -67,9 +71,6 @@ class Config:
             self.token = str(raw["token"])
         except (KeyError, ValueError, TypeError) as e:
             raise ConfigError(f"config.json needs tv_ip, port and token ({e})")
-        self.pin = str(raw.get("web_pin") or "")
-        if not self.pin:
-            raise ConfigError('config.json needs "web_pin": the PIN the control page asks for')
         try:
             self.tz = ZoneInfo(raw["timezone"]) if raw.get("timezone") else None
         except Exception:
@@ -92,6 +93,8 @@ def parse_rules(raw_rules):
                 raise ValueError(f'"do" must be one of {", ".join(ACTIONS)}')
             if action == "notify" and not raw.get("text"):
                 raise ValueError('"notify" needs "text"')
+            if action == "input" and not raw.get("id"):
+                raise ValueError('"input" needs "id", one of the ids in the TV\'s /status')
             days = [str(d).lower()[:3] for d in raw.get("days", [])]
             if any(d not in DAYS for d in days):
                 raise ValueError(f'"days" must be from {", ".join(DAYS)}')
@@ -163,25 +166,30 @@ class ConfigStore:
             return self.config
 
 
-def tv_call(cfg, path, params=None):
+def tv_call(cfg, path, params=None, patience=0):
+    """Calls the TV app. With patience, an unreachable TV is tried again for that many seconds."""
     data = urllib.parse.urlencode(params or {}).encode()
     request = urllib.request.Request(cfg.tv_base + path, data=data, headers={"X-Token": cfg.token})
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as e:
+    deadline = time.monotonic() + patience
+    while True:
         try:
-            message = json.loads(e.read()).get("error", "")
-        except ValueError:
-            message = ""
-        raise TvError(message or f"the TV answered HTTP {e.code}")
-    except (OSError, ValueError) as e:
-        raise TvError(f"TV not reachable ({getattr(e, 'reason', e)})")
+            with urllib.request.urlopen(request, timeout=3 if patience else 5) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as e:
+            try:
+                message = json.loads(e.read()).get("error", "")
+            except ValueError:
+                message = ""
+            raise TvError(message or f"the TV answered HTTP {e.code}")
+        except (OSError, ValueError) as e:
+            if time.monotonic() >= deadline:
+                raise TvError(f"TV not reachable ({getattr(e, 'reason', e)})")
+            time.sleep(0.5)
 
 
 def perform(cfg, action, params):
     allowed = {k: v for k, v in params.items() if k in ACTIONS[action] and v not in (None, "")}
-    return tv_call(cfg, "/" + action, allowed)
+    return tv_call(cfg, "/" + action, allowed, PATIENT_SECONDS if action in PATIENT_ACTIONS else 0)
 
 
 # ---- rules ----
@@ -261,14 +269,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def authorised(self, cfg):
-        given = self.headers.get("X-Pin", "")
-        if hmac.compare_digest(given.encode(), cfg.pin.encode()):
-            return True
-        time.sleep(1)  # slows down PIN guessing
-        self.reply(401, {"ok": False, "error": "wrong PIN"})
-        return False
-
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self.reply(200, INDEX_PATH.read_bytes(), "text/html; charset=utf-8")
@@ -280,8 +280,6 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.store.get()
         except ConfigError as e:
             self.reply(500, {"ok": False, "error": str(e)})
-            return
-        if not self.authorised(cfg):
             return
         body = {
             "ok": True,
@@ -306,8 +304,6 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.store.get()
         except ConfigError as e:
             self.reply(500, {"ok": False, "error": str(e)})
-            return
-        if not self.authorised(cfg):
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)

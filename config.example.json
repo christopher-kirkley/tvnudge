@@ -3,7 +3,6 @@
   "adb_mdns_name": "adb-XXXXXXXXXX-XXXXXX",
   "port": 8686,
   "token": "replace-with-output-of-openssl-rand-hex-16",
-  "web_pin": "123456",
   "timezone": "America/New_York",
   "rules": [
     {

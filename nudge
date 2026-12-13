@@ -8,6 +8,8 @@
 #   ./nudge lock ["text for the lock screen"]
 #   ./nudge unlock
 #   ./nudge sleep                                         put the TV to sleep now
+#   ./nudge wake                                          turn the screen on
+#   ./nudge input [id]                                    switch input; without an id, list the inputs
 set -euo pipefail
 CONFIG="$(dirname "$0")/config.json"
 [ -f "$CONFIG" ] || { echo "config.json is missing: copy config.example.json and fill it in." >&2; exit 1; }
@@ -31,5 +33,7 @@ case "$cmd" in
   lock)      call /lock ${1:+"text=$1"} ;;
   unlock)    call /unlock ;;
   sleep)     call /sleep ;;
-  *)         sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  wake)      call /wake ;;
+  input)     if [ $# -ge 1 ]; then call /input "id=$1"; else call /status | jq '.inputs'; fi ;;
+  *)         sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

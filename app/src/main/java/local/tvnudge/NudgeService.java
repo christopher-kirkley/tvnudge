@@ -10,6 +10,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.tv.TvContract;
+import android.media.tv.TvInputInfo;
+import android.media.tv.TvInputManager;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.IBinder;
@@ -19,10 +22,14 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.FutureTask;
@@ -38,8 +45,8 @@ public class NudgeService extends Service {
     private static final String TAG = "TvNudge";
     /** How long the lock screen stays visible before the TV is put to sleep. */
     private static final long SLEEP_DELAY_MS = 60_000;
-    /** A reminder banner is shown when the countdown passes each of these. */
-    private static final int[] REMINDER_MINUTES = {30, 10, 5, 1};
+    /** Reminder banners start this long before the lock: every five minutes, then every minute for the last five. */
+    private static final int FIRST_REMINDER_MINUTES = 30;
     /** The corner timer is shown for this long at the end of a countdown. */
     private static final long TIMER_VISIBLE_MS = 60_000;
 
@@ -47,6 +54,7 @@ public class NudgeService extends Service {
     private SharedPreferences prefs;
     private PowerManager power;
     private AudioManager audio;
+    private TvInputManager tvInputs; // null on a device without TV inputs
     private Overlays overlays;
     private HttpServer server;
 
@@ -100,6 +108,7 @@ public class NudgeService extends Service {
         prefs = getSharedPreferences("state", MODE_PRIVATE);
         power = getSystemService(PowerManager.class);
         audio = getSystemService(AudioManager.class);
+        tvInputs = getSystemService(TvInputManager.class);
         overlays = new Overlays(this, main);
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
 
@@ -162,13 +171,8 @@ public class NudgeService extends Service {
             if (remaining <= 0) {
                 lock(countdownLockText);
             } else {
-                for (int minutes : REMINDER_MINUTES) {
-                    long mark = minutes * 60_000L;
-                    if (lastRemaining > mark && remaining <= mark) {
-                        overlays.banner(minutesLeft(minutes), 10);
-                        break;
-                    }
-                }
+                long minutes = reminderBelow(lastRemaining);
+                if (minutes > 0 && remaining <= minutes * 60_000L) overlays.banner(minutesLeft(minutes), 10);
                 lastRemaining = remaining;
                 if (remaining <= TIMER_VISIBLE_MS) overlays.timer(clock(remaining));
                 else overlays.hideTimer();
@@ -228,6 +232,16 @@ public class NudgeService extends Service {
             case "/sleep":
                 if (!SleepService.sleep()) return HttpServer.error("sleep service is not enabled, see install.sh");
                 return status();
+            case "/wake":
+                wake();
+                return status();
+            case "/input": {
+                String id = p.get("id");
+                if (id == null || id.isEmpty()) return HttpServer.error("id is required, see \"inputs\" in /status");
+                String problem = switchInput(id);
+                if (problem != null) return HttpServer.error(problem);
+                return status();
+            }
             default:
                 return null;
         }
@@ -247,6 +261,15 @@ public class NudgeService extends Service {
                 countdownEnd > 0 ? Math.max(0, countdownEnd - System.currentTimeMillis()) / 1000 : 0);
         o.put("overlay_permission", Settings.canDrawOverlays(this));
         o.put("sleep_available", SleepService.available());
+        JSONArray inputs = new JSONArray();
+        for (TvInputInfo info : inputs()) {
+            JSONObject input = new JSONObject();
+            input.put("id", info.getId());
+            input.put("label", label(info));
+            input.put("connected", tvInputs.getInputState(info.getId()) != TvInputManager.INPUT_STATE_DISCONNECTED);
+            inputs.put(input);
+        }
+        o.put("inputs", inputs);
         o.put("version", BuildConfig.VERSION_NAME);
         return o;
     }
@@ -254,6 +277,54 @@ public class NudgeService extends Service {
     private static JSONObject noOverlay() {
         return HttpServer.error("cannot draw over other apps: run "
                 + "adb shell appops set " + BuildConfig.APPLICATION_ID + " SYSTEM_ALERT_WINDOW allow");
+    }
+
+    // ---- power and inputs ----
+
+    /** Turns the screen on. Needs the TURN_SCREEN_ON app-op, which install.sh allows. */
+    @SuppressWarnings("deprecation") // the screen wake locks are deprecated, but nothing else wakes a TV
+    private void wake() {
+        if (power.isInteractive()) return;
+        power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP, "tvnudge:wake")
+                .acquire(3000);
+    }
+
+    /** The TV's own inputs (HDMI ports, AV, tuner pass-through), without the devices plugged into them. */
+    private List<TvInputInfo> inputs() {
+        List<TvInputInfo> result = new ArrayList<>();
+        if (tvInputs == null) return result;
+        try {
+            for (TvInputInfo info : tvInputs.getTvInputList()) {
+                if (info.isPassthroughInput() && info.getParentId() == null && !info.isHidden(this)) result.add(info);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not list the TV inputs", e);
+        }
+        result.sort(Comparator.comparing(this::label));
+        return result;
+    }
+
+    private String label(TvInputInfo info) {
+        CharSequence label = info.loadCustomLabel(this);
+        if (label == null || label.length() == 0) label = info.loadLabel(this);
+        return label == null || label.length() == 0 ? info.getId() : label.toString();
+    }
+
+    /** Shows the given input, turning the screen on first. Returns an error message, or null when it worked. */
+    private String switchInput(String id) {
+        boolean known = false;
+        for (TvInputInfo info : inputs()) known |= info.getId().equals(id);
+        if (!known) return "no input with that id, see \"inputs\" in /status";
+        wake();
+        try {
+            // The same intent the home screen's input list sends; the TV's own live TV app answers it.
+            startActivity(new Intent(Intent.ACTION_VIEW, TvContract.buildChannelUriForPassthroughInput(id))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return null;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not switch input", e);
+            return "the TV would not switch input (" + e + ")";
+        }
     }
 
     // ---- countdown and lock ----
@@ -268,6 +339,12 @@ public class NudgeService extends Service {
                 .apply();
         long minutes = Math.round(durationMs / 60_000.0);
         overlays.banner(durationMs < 90_000 ? (durationMs / 1000) + " seconds left" : minutesLeft(minutes), 10);
+    }
+
+    /** The next reminder for a countdown with this much left, in minutes: 30, 25 ... 10, 5, 4, 3, 2, 1, or 0 for none. */
+    static long reminderBelow(long remainingMs) {
+        long minutes = Math.min((remainingMs - 1) / 60_000, FIRST_REMINDER_MINUTES);
+        return minutes > 5 ? minutes - minutes % 5 : Math.max(minutes, 0);
     }
 
     private void clearCountdown() {
